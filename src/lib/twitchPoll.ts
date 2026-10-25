@@ -25,12 +25,26 @@ const CADA_ACTIVA = 3000
 /**
  * Sin nada abierto.
  *
- * No es un número al azar: cada vuelta es una invocación de la function, y la
- * pantalla queda abierta todo el stream. A 25 segundos, ocho horas salen unas
- * 1150 llamadas; a 5 segundos serían 5760. Como la encuesta recién empezada no
- * tiene votos igual, entrar un rato tarde no se pierde nada.
+ * Esto es lo que tarda en aparecer una encuesta recién abierta, así que manda
+ * la sensación de que la pantalla "se entera" o no. Hubo una versión con 25
+ * segundos para gastar menos invocaciones y era demasiado: se abría la
+ * encuesta y no pasaba nada durante un rato largo.
  */
-const CADA_QUIETA = 25000
+const CADA_QUIETA = 10000
+
+/**
+ * Con la pestaña tapada.
+ *
+ * Antes acá no se preguntaba **nada**, y eso tapaba el caso más común de
+ * todos: la encuesta se abre desde el panel de Twitch, o sea desde otra
+ * pestaña, con la de lectura atrás. Volvías y recién ahí aparecía, porque lo
+ * único que la despertaba era el `visibilitychange`.
+ *
+ * Ahora sigue preguntando, más espaciado. Nadie está mirando, pero así la
+ * encuesta ya está en pantalla cuando se vuelve, y el aviso de cierre se puede
+ * anotar igual —hace falta haberla visto abierta al menos una vez—.
+ */
+const CADA_TAPADA = 60000
 
 /** Cuánto queda el resultado en pantalla después de que se cierra. */
 const RESULTADO_MS = 30000
@@ -68,12 +82,16 @@ export function useTwitchPoll(alCerrarse?: (poll: TwitchPoll) => void): TwitchPo
       timer = window.setTimeout(vuelta, ms)
     }
 
+    /**
+     * Cuánto esperar hasta la próxima.
+     *
+     * Con la pestaña tapada manda el ritmo lento, haya o no encuesta abierta:
+     * refrescar los votos cada tres segundos para nadie no tiene sentido.
+     */
+    const espera = (normal: number) => (document.hidden ? CADA_TAPADA : normal)
+
     const vuelta = async () => {
       if (!vivo) return
-
-      // Con la pestaña tapada no hay nadie mirando: no tiene sentido gastar
-      // invocaciones. Al volver se pide enseguida, abajo.
-      if (document.hidden) return programar(CADA_QUIETA)
 
       let data: Respuesta | null = null
       try {
@@ -89,13 +107,13 @@ export function useTwitchPoll(alCerrarse?: (poll: TwitchPoll) => void): TwitchPo
 
       if (!actual) {
         setPoll(null)
-        return programar(CADA_QUIETA)
+        return programar(espera(CADA_QUIETA))
       }
 
       if (actual.status === 'active') {
         vistasAbiertas.add(actual.id)
         setPoll(actual)
-        return programar(CADA_ACTIVA)
+        return programar(espera(CADA_ACTIVA))
       }
 
       // Terminada. El aviso sale sólo si la vimos abierta: si no, es una
@@ -111,11 +129,11 @@ export function useTwitchPoll(alCerrarse?: (poll: TwitchPoll) => void): TwitchPo
         setPoll(actual)
         // Se vuelve seguido para que el resultado se vaya a horario y no
         // cuando toque el pedido lento.
-        return programar(CADA_ACTIVA)
+        return programar(espera(CADA_ACTIVA))
       }
 
       setPoll(null)
-      return programar(CADA_QUIETA)
+      return programar(espera(CADA_QUIETA))
     }
 
     const alVolver = () => {
