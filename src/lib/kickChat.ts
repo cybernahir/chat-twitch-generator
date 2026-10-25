@@ -3,24 +3,34 @@ import type { BadgeId, ChatMessage, ChatRemoval, MessageSegment } from '../types
 /**
  * Lector del chat real de Kick.
  *
- * Kick no tiene servidor de chat propio: usa Pusher, y su canal publico acepta
- * suscripciones anonimas. Igual que con Twitch, esto significa que el overlay
- * no lleva ningun token adentro y el link de OBS se puede compartir.
+ * Esto **ya no es un socket**. Hasta octubre de 2026 el chat se leia derecho
+ * desde el navegador por Pusher, con la clave publica que Kick traia en su
+ * frontend y un canal que aceptaba suscripciones anonimas. Kick migro a
+ * Centrifugo y el socket nuevo tiene lista blanca de origenes: el saludo
+ * contesta 101 con `Origin: https://kick.com` y 403 con cualquier otro, y esa
+ * cabecera la pone el navegador sola. Desde una pagina nuestra no hay vuelta.
  *
- * Dos diferencias con Twitch que condicionan el diseno:
+ * Lo que quedo abierto es el historial del chat, que contesta sin credenciales
+ * y que un servidor si puede pedir. Asi que esto pregunta cada tres segundos a
+ * `/api/chat-kick` —ver `netlify/functions/chat-kick.mts`— y va soltando los
+ * mensajes que no habia visto antes.
  *
- *  1. Hay que traducir el nombre del canal a un id de sala, y ese endpoint de
- *     Kick no manda cabeceras CORS: el navegador no puede pedirlo. Por eso la
- *     traduccion la hace el editor contra nuestra function y el id queda
- *     guardado en el preset (`kickChatroomId`), asi el overlay no depende de
- *     nada en tiempo real.
- *  2. La clave de Pusher es la que Kick publica en su propio frontend. Es la
- *     via que usan todos los overlays de Kick, pero no esta documentada: si
- *     algun dia la rotan, hay que actualizarla aca.
+ * **Lo que se perdio**: el socket traia tambien los avisos de moderacion
+ * (borrados, baneos, chat vaciado) y los subs. El historial no los trae, asi
+ * que `onRemove` y `onNotice` quedaron sin quien los llame. Recuperarlos pide
+ * un proceso que sostenga el socket abierto contra Kick, y las functions de
+ * Netlify son efimeras.
+ *
+ * Twitch no comparte nada de esto: sigue por IRC anonimo, en vivo y completo.
  */
 
-const PUSHER_KEY = '32cbd69e4b950bf97679'
-const PUSHER_URL = `wss://ws-us2.pusher.com/app/${PUSHER_KEY}?protocol=7&client=js&version=8.4.0&flash=false`
+const ENDPOINT = '/api/chat-kick'
+
+/** Ritmo normal del sondeo. */
+const CADA = 3000
+
+/** Techo de la espera cuando Kick o la function fallan. */
+const MAX_ESPERA = 30000
 const EMOTE_CDN = 'https://files.kick.com/emotes'
 
 export type KickStatus = 'idle' | 'connecting' | 'connected' | 'reconnecting' | 'error'
@@ -29,17 +39,20 @@ export interface KickChatHandlers {
   onMessage: (message: ChatMessage) => void
   onStatus: (status: KickStatus, detail?: string) => void
   /**
-   * Moderacion. Kick manda estos eventos por el mismo canal de Pusher que los
-   * mensajes, asi que no hay que suscribirse a nada mas.
+   * Moderacion.
+   *
+   * **Hoy no se llama nunca.** Llegaba por el socket de Pusher, que Kick dio
+   * de baja; el historial no dice que se borro ni a quien banearon. Se deja
+   * declarado porque el dia que haya de donde sacarlo, el resto de la cadena
+   * ya esta armada: quien lo recibe sigue sabiendo que hacer.
    */
   onRemove?: (removal: ChatRemoval) => void
   /**
    * Alguien se suscribio o renovo.
    *
-   * Llega por **el mismo canal del chat**, igual que la moderacion. Verificado
-   * escuchando canales en vivo: el `SubscriptionEvent` aparece en
-   * `chatrooms.<id>.v2`, no en `channel.<id>` como se podria suponer, asi que
-   * no hay que suscribirse a nada mas ni conocer el id del canal.
+   * **Hoy tampoco se llama.** Mismo motivo: el `SubscriptionEvent` viajaba por
+   * el socket viejo. Los subs de Twitch siguen saliendo normalmente, asi que
+   * la pantalla no queda sin eventos, solo sin los de Kick.
    */
   onNotice?: (message: ChatMessage) => void
 }
@@ -183,162 +196,114 @@ function toMessage(payload: KickPayload): ChatMessage | null {
  * Abre la conexion y devuelve una funcion para cerrarla.
  * Reconecta sola con espera creciente si se cae.
  */
-export function connectKickChat(chatroomId: string, handlers: KickChatHandlers): () => void {
-  const room = chatroomId.trim()
-  if (!room) {
+/**
+ * Se engancha al chat del canal y devuelve una funcion para soltarlo.
+ *
+ * Pregunta cada tres segundos en vez de quedarse escuchando un socket, y no
+ * es por gusto: Kick migro de Pusher a Centrifugo y el socket nuevo rechaza
+ * con 403 a todo origen que no sea kick.com. Como esa cabecera la pone el
+ * navegador, desde una pagina nuestra no hay forma de conectarse. El detalle
+ * esta en `netlify/functions/chat-kick.mts`, que es quien habla con Kick.
+ *
+ * Recibe el **nombre** del canal, no el id de la sala: el historial va por id
+ * de canal, que es otro numero, y resolverlo es trabajo del servidor.
+ *
+ * Tres segundos salen de lo que trae el historial, que son los ultimos ~18
+ * mensajes: aunque el chat venga movido, en tres segundos no entran dieciocho,
+ * asi que no se pierde ninguno. Espaciarlo mas seria arriesgarse a saltear.
+ */
+export function connectKickChat(channel: string, handlers: KickChatHandlers): () => void {
+  const slug = channel.trim().toLowerCase()
+  if (!slug) {
     handlers.onStatus('idle')
     return () => {}
   }
 
-  let socket: WebSocket | null = null
-  let retries = 0
-  let retryTimer: number | null = null
   let disposed = false
+  let timer: number | null = null
+  let fallos = 0
 
-  const open = () => {
+  /**
+   * Ids ya mostrados.
+   *
+   * Cada vuelta trae los ultimos mensajes, no los nuevos, asi que la mayoria
+   * ya se vieron. El descarte es por id.
+   */
+  const vistos = new Set<string>()
+
+  /**
+   * La primera vuelta sólo toma nota.
+   *
+   * Si no, abrir la pantalla escupiria de golpe los dieciocho mensajes
+   * anteriores como si acabaran de llegar. El overlay tiene que arrancar
+   * vacio, y la pantalla de lectura ya restaura lo suyo del historial propio.
+   */
+  let primera = true
+
+  const programar = (ms: number) => {
     if (disposed) return
-    handlers.onStatus(retries === 0 ? 'connecting' : 'reconnecting')
+    if (timer !== null) window.clearTimeout(timer)
+    timer = window.setTimeout(vuelta, ms)
+  }
 
-    let ws: WebSocket
+  const vuelta = async () => {
+    if (disposed) return
+
     try {
-      ws = new WebSocket(PUSHER_URL)
-    } catch {
-      handlers.onStatus('error', 'No se pudo abrir la conexion.')
-      return
-    }
-    socket = ws
+      const res = await fetch(`${ENDPOINT}?channel=${encodeURIComponent(slug)}`, {
+        cache: 'no-store',
+      })
+      if (!res.ok) throw new Error(`HTTP ${res.status}`)
 
-    ws.onmessage = (event) => {
-      let frame: { event?: string; data?: unknown; channel?: string }
-      try {
-        frame = JSON.parse(String(event.data))
-      } catch {
-        return
-      }
-
-      if (frame.event === 'pusher:connection_established') {
-        // `auth` vacio: el canal del chat es publico y no pide firma.
-        ws.send(
-          JSON.stringify({
-            event: 'pusher:subscribe',
-            data: { auth: '', channel: `chatrooms.${room}.v2` },
-          }),
-        )
-        return
-      }
-
-      if (frame.event === 'pusher_internal:subscription_succeeded') {
-        retries = 0
-        handlers.onStatus('connected')
-        return
-      }
-
-      // Pusher pide latido cada tanto y corta si no se contesta.
-      if (frame.event === 'pusher:ping') {
-        ws.send(JSON.stringify({ event: 'pusher:pong', data: {} }))
-        return
-      }
-
-      if (frame.event === 'pusher:error') {
-        handlers.onStatus('error', 'Kick rechazo la conexion.')
-        return
-      }
-
-      const name = String(frame.event ?? '')
-      const esMensaje = name.includes('ChatMessageEvent')
-      const esModeracion =
-        name.includes('MessageDeletedEvent') ||
-        name.includes('UserBannedEvent') ||
-        name.includes('ChatroomClearEvent')
-      const esSuscripcion = name.includes('SubscriptionEvent')
-
-      if (!esMensaje && !esModeracion && !esSuscripcion) return
-
-      let payload: any
-      try {
-        payload = typeof frame.data === 'string' ? JSON.parse(frame.data) : frame.data
-      } catch {
-        return
-      }
-
-      /**
-       * Suscripcion. El payload es corto y esto es todo lo que trae:
-       *
-       *   { chatroom_id: 715, username: "Zaffman", months: 3 }
-       *
-       * Kick no distingue el sub nuevo de la renovacion, lo dice la cantidad
-       * de meses. Y no tiene racha: eso es cosa de Twitch.
-       */
-      if (esSuscripcion) {
-        const quien = payload?.username?.trim()
-        if (!quien || !handlers.onNotice) return
-
-        const meses = Number(payload?.months) || 1
-        handlers.onNotice({
-          id: `kicksub${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-          user: quien,
-          text: '',
-          color: '#53FC18',
-          badges: [],
-          createdAt: Date.now(),
-          platform: 'kick',
-          notice: { kind: meses > 1 ? 'resub' : 'sub', months: meses },
-        })
-        return
-      }
-
-      if (esModeracion) {
-        // Borraron un mensaje: viene el id del mensaje adentro de `message`.
-        // Ojo que el `id` de arriba es el del evento, no el del mensaje.
-        if (name.includes('MessageDeletedEvent')) {
-          const target = payload?.message?.id
-          if (target) handlers.onRemove?.({ type: 'message', id: String(target) })
-          return
-        }
-        // Baneo o timeout: se van todos los mensajes de esa persona. A
-        // diferencia de Twitch, Kick sí dice quién lo hizo.
-        if (name.includes('UserBannedEvent')) {
-          const user = payload?.user
-          if (user?.id || user?.slug) {
-            handlers.onRemove?.({
-              type: 'user',
-              userId: user?.id ? String(user.id) : undefined,
-              login: user?.slug || user?.username,
-              by: payload?.banned_by?.username || payload?.banned_by?.slug || undefined,
-            })
-          }
-          return
-        }
-        handlers.onRemove?.({ type: 'all' })
-        return
-      }
-
-      const message = toMessage(payload as KickPayload)
-      if (message) handlers.onMessage(message)
-    }
-
-    ws.onerror = () => {
-      if (!disposed) handlers.onStatus('error', 'Se corto la conexion con Kick.')
-    }
-
-    ws.onclose = () => {
+      const data = (await res.json()) as { messages?: KickPayload[]; error?: string }
       if (disposed) return
-      retries += 1
-      const wait = Math.min(30000, 1000 * 2 ** Math.min(retries, 5))
-      handlers.onStatus('reconnecting', `Reintentando en ${Math.round(wait / 1000)} s.`)
-      retryTimer = window.setTimeout(open, wait)
+      if (data.error) throw new Error(data.error)
+
+      if (fallos > 0 || primera) handlers.onStatus('connected')
+      fallos = 0
+
+      for (const payload of data.messages ?? []) {
+        const id = payload.id
+        if (!id || vistos.has(id)) continue
+        vistos.add(id)
+        if (primera) continue
+
+        const message = toMessage(payload)
+        if (message) handlers.onMessage(message)
+      }
+
+      primera = false
+      podar(vistos)
+      programar(CADA)
+    } catch (error) {
+      if (disposed) return
+
+      fallos += 1
+      // Dos tropiezos pueden ser un pedido que se perdio; a partir de ahi es
+      // que algo esta mal y conviene que la luz lo diga.
+      handlers.onStatus(fallos > 2 ? 'error' : 'reconnecting', String(error))
+      programar(Math.min(CADA * 2 ** fallos, MAX_ESPERA))
     }
   }
 
-  open()
+  handlers.onStatus('connecting')
+  void vuelta()
 
   return () => {
     disposed = true
-    if (retryTimer) window.clearTimeout(retryTimer)
-    if (socket) {
-      socket.onclose = null
-      socket.close()
-    }
-    handlers.onStatus('idle')
+    if (timer !== null) window.clearTimeout(timer)
   }
+}
+
+/**
+ * Corta la lista de vistos cuando se hace larga.
+ *
+ * Un stream de ocho horas junta miles de ids y no hace falta ninguno viejo:
+ * con recordar bastante mas que lo que entra en una vuelta alcanza para que
+ * nada se repita. Los `Set` conservan el orden de insercion, asi que los
+ * primeros son los mas viejos.
+ */
+function podar(vistos: Set<string>): void {
+  if (vistos.size <= 400) return
+  for (const id of [...vistos].slice(0, vistos.size - 200)) vistos.delete(id)
 }

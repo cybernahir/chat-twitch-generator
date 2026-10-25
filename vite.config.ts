@@ -36,6 +36,13 @@ export default defineConfig({
         target: 'https://chat-twitch-generator.netlify.app',
         changeOrigin: true,
       },
+      // El chat de Kick. Desde que Kick cerro su socket a los origenes ajenos,
+      // los mensajes pasan si o si por el servidor, asi que en local tampoco
+      // se ven sin esto.
+      '^/api/chat-kick': {
+        target: 'https://chat-twitch-generator.netlify.app',
+        changeOrigin: true,
+      },
       '^/api/preset/': {
         target: 'https://chat-twitch-generator.netlify.app',
         changeOrigin: true,

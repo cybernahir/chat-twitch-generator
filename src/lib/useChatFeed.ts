@@ -108,7 +108,7 @@ export function useChatFeed(
 
   const {
     source, script, loopScript, messageInterval, intervalJitter,
-    maxMessages, fadeOutAfter, twitchChannel, kickChatroomId, hideCommands, blockedUsers,
+    maxMessages, fadeOutAfter, twitchChannel, kickChannel, hideCommands, blockedUsers,
   } = config
 
   const live = source === 'live'
@@ -133,7 +133,7 @@ export function useChatFeed(
     source === 'script'
       ? `script:${loopScript}:${JSON.stringify(script)}`
       : live
-        ? `live:${twitchChannel.trim().toLowerCase()}:${kickChatroomId.trim()}`
+        ? `live:${twitchChannel.trim().toLowerCase()}:${kickChannel.trim().toLowerCase()}`
         : 'random'
 
   // Al cambiar de verdad la fuente de contenido, arrancamos de cero.
@@ -246,12 +246,15 @@ export function useChatFeed(
   /* ---------------------- chat real de Kick ---------------------- */
 
   useEffect(() => {
-    if (!live || !running || !kickChatroomId.trim()) {
+    // Va el nombre del canal y no el id de la sala: desde que Kick cerro el
+    // socket, el chat se lee del historial, que va por id de *canal* —otro
+    // numero— y lo resuelve el servidor a partir del nombre.
+    if (!live || !running || !kickChannel.trim()) {
       setKickStatus('idle')
       return
     }
 
-    return connectKickChat(kickChatroomId, {
+    return connectKickChat(kickChannel, {
       onStatus: (status, detail) => {
         setKickStatus(status)
         setKickDetail(detail)
@@ -260,7 +263,7 @@ export function useChatFeed(
       onNotice: showNotices ? acceptNotice : undefined,
       onRemove: (removal) => removeFrom('kick', removal),
     })
-  }, [live, running, kickChatroomId, accept, acceptNotice, showNotices, removeFrom])
+  }, [live, running, kickChannel, accept, acceptNotice, showNotices, removeFrom])
 
   /* ---------------------- simulacion ---------------------- */
 

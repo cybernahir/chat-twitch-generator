@@ -90,36 +90,61 @@ Los presets que venían con la barrita prendida se migran solos a `bar`.
 
 ### Kick, sin login
 
-Kick no tiene servidor de chat propio: usa **Pusher**, y su canal público acepta
-suscripciones anónimas. Igual que con Twitch, el overlay no lleva ningún token
-adentro.
+Los mensajes de Kick llegan **preguntando cada 3 segundos**, no por un socket.
+No es una elección: en octubre de 2026 Kick cerró la puerta que usábamos.
 
-Verificado contra el chat en vivo: llegan mensajes, nombres con su **color
-real**, insignias (sub, mod, VIP, verificado) y **emotes**, que Kick escribe
-dentro del propio mensaje como `[emote:123:nombre]` y sirve desde
-`files.kick.com`.
+Hasta entonces el chat se leía derecho desde el navegador por **Pusher**, con la
+clave pública que Kick traía en su propio frontend y un canal que aceptaba
+suscripciones anónimas. Kick migró a **Centrifugo** y el socket nuevo tiene
+**lista blanca de orígenes**. Medido a mano contra
+`wss://realtime.us-west-2.platform.kick.com/connection/websocket`:
 
-Dos diferencias con Twitch que condicionan el diseño:
+| `Origin` enviado | Respuesta |
+|---|---|
+| `https://kick.com` | 101, conecta |
+| cualquier otro | **403 Forbidden** |
+| ninguno | 101, conecta |
 
-1. **Hay que traducir el nombre del canal a un id de sala**, y ese endpoint de
-   Kick **no manda cabeceras CORS**: el navegador no puede pedirlo. Por eso la
-   traducción la hace el editor contra `/api/kick/:slug` y el id queda guardado
-   en el preset (`kickChatroomId`). El overlay se conecta derecho al WebSocket y
-   no depende de nada más.
-2. **La clave de Pusher es la que Kick publica en su propio frontend.** Es la vía
-   que usan todos los overlays de Kick, pero no está documentada: si algún día la
-   rotan hay que actualizarla en `src/lib/kickChat.ts`.
+El navegador pone esa cabecera solo y no se puede tocar desde JS, así que
+ninguna página que no sea kick.com puede volver a conectarse. Un servidor sí,
+porque puede no mandarla — pero las functions de Netlify son efímeras y no
+pueden sostener un socket abierto.
 
-> Kick está detrás de Cloudflare. Si su protección anti-bots corta el pedido
-> desde el servidor, la búsqueda falla y el id de la sala se puede **pegar a
-> mano** en el campo de al lado. El overlay funciona igual.
+Lo que quedó abierto es el historial: `web.kick.com/api/v1/chat/<id>/history`
+contesta **200 sin credenciales** y trae los últimos ~18 mensajes con usuario,
+color, insignias, respuestas y hora. Así que `/api/chat-kick` lo pide del lado
+del servidor y la pantalla le pregunta a él.
+
+Tres segundos salen de ahí: aunque el chat venga movido, en tres segundos no
+entran dieciocho mensajes, así que no se saltea ninguno. Espaciarlo más sería
+arriesgarse a perder gente.
+
+**Lo que se perdió en el camino.** El socket traía además los avisos de
+moderación (borrados, baneos, chat vaciado) y los subs de Kick. El historial no
+los trae, así que esos eventos ya no aparecen. Los de Twitch siguen igual.
+
+**El id que hace falta es el del canal**, no el de la sala de chat: con el de la
+sala el endpoint contesta 200 con la lista vacía, que es la clase de error que
+cuesta encontrar. Lo resuelve la function a partir del nombre del canal, así que
+el `kickChatroomId` que guarda el preset ya no es lo que mueve el chat; queda
+para la búsqueda del editor y las insignias.
+
+> Kick está detrás de Cloudflare, y acá hay una trampa que cuesta cara: **no hay
+> que mandar un User-Agent de navegador**. Medido contra los dos endpoints, con
+> UA de Chrome Cloudflare contesta 403 y sin él contesta 200. Un UA de navegador
+> sobre una conexión que no lo es delata más que no mandar ninguno.
+
+Lo que sí se mantiene: nombres con su **color real**, insignias (sub, mod, VIP,
+verificado) y **emotes**, que Kick escribe dentro del propio mensaje como
+`[emote:123:nombre]` y sirve desde `files.kick.com`.
 
 ### Por qué no se usa la API oficial de Kick
 
 Kick tiene API oficial con OAuth 2.1, pero para leer chat entrega los eventos por
 **webhook**: Kick le pega a una URL nuestra. Eso obligaría a guardar los mensajes
-y que el overlay los consulte, que para un chat es demasiado lento. El WebSocket
-público llega instantáneo y sin cuenta.
+y que el overlay los consulte. Con el socket público eso era claramente peor;
+ahora que el chat se lee preguntando, la diferencia se achicó, y si algún día
+hacen falta los eventos de moderación o los subs es el camino a mirar.
 
 ## Pantalla para leer el chat (`/chat`)
 
@@ -325,8 +350,8 @@ alguien; el dato existe sólo en el momento en que esa persona lo publica. Y es
 esporádico: cuatro avisos en tres minutos repartidos entre 25 canales grandes.
 
 Los regalos de sub y los raids llegan por el mismo comando pero no traen racha,
-así que quedaron afuera. Kick tampoco entra: no tiene el concepto de racha y
-sus subs viajan por otro canal de Pusher.
+así que quedaron afuera. Kick tampoco entra: no tiene el concepto de racha, y
+desde que cerró su socket sus subs no nos llegan por ningún lado.
 
 En el overlay de OBS nada de esto aparece — va detrás de una opción apagada por
 defecto, igual que el tachado de los mensajes moderados.
@@ -447,8 +472,11 @@ respaldo.
 Con las dos plataformas mezcladas en una sola lista, el borrado sólo toca los
 mensajes de la que avisó: un `/clear` en Twitch no se lleva los de Kick.
 
-En **Kick** funciona igual, por el mismo canal de Pusher que ya trae los
-mensajes:
+En **Kick ya no funciona**. Estos avisos llegaban por el socket que Kick dio de
+baja (ver *Kick, sin login*); el historial, que es de donde salen hoy los
+mensajes, no dice qué se borró ni a quién banearon. La tabla queda como registro
+de lo que mandaba, porque el código que lo interpreta sigue en su lugar
+esperando que haya de dónde sacarlo:
 
 | Acción | Lo que manda Kick | Qué hace el overlay |
 | --- | --- | --- |
