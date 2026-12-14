@@ -216,6 +216,13 @@ function toMessage(tags: Record<string, string>, prefix: string, text: string): 
     // Twitch marca la primera vez que alguien escribe en el canal. Llega en
     // el mensaje mismo, asi que no hay que llevar registro de nada.
     firstMessage: tags['first-msg'] === '1' || undefined,
+    // Los bits tampoco son un evento aparte: son un tag arriba de un mensaje
+    // comun. El texto queda crudo a proposito, con su `Cheer15` adentro; sacar
+    // ese token es cosa de quien dibuja, y el overlay de OBS no lo pidio.
+    notice: (() => {
+      const bits = num(tags.bits)
+      return bits ? { kind: 'cheer' as const, bits } : undefined
+    })(),
   }
 }
 

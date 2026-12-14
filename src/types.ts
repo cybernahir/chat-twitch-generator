@@ -90,6 +90,16 @@ export type Notice =
    */
   | { kind: 'raid'; viewers?: number }
   /**
+   * Donó bits.
+   *
+   * No llega por `USERNOTICE` como el resto: es un mensaje de chat normal con
+   * un tag `bits` encima. Y el monto viaja escrito adentro del propio texto
+   * (`Cheer15 gracias`), que Twitch reemplaza por una animación del lado del
+   * cliente. El tag `emotes` viene vacío, o sea que para nosotros es texto
+   * plano y hay que sacarlo al dibujar.
+   */
+  | { kind: 'cheer'; bits: number }
+  /**
    * Se cerró una encuesta.
    *
    * El único de estos avisos que **no** llega por el chat: las encuestas no

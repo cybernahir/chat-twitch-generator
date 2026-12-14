@@ -2,7 +2,7 @@ import { memo } from 'react'
 import { BadgeRow } from './Badge'
 import { PLATFORMS, platformLogo } from './ChatOverlay'
 import { FilaEncuesta } from './Poll'
-import type { ChatMessage, Deletion, Notice } from '../types'
+import type { ChatMessage, Deletion, MessageSegment, Notice } from '../types'
 
 /**
  * La lista de mensajes de la pantalla de lectura.
@@ -128,6 +128,8 @@ function textoChip(notice: Notice): string {
   switch (notice.kind) {
     case 'watch-streak':
       return `Racha de ${notice.streams} ${notice.streams === 1 ? 'stream' : 'streams'}`
+    case 'cheer':
+      return `${notice.bits.toLocaleString('es-AR')} ${notice.bits === 1 ? 'bit' : 'bits'}`
     case 'raid':
       return 'Raid'
     case 'resub':
@@ -168,13 +170,83 @@ function Datos({ notice }: { notice: Extract<Notice, { kind: 'sub' | 'resub' | '
   )
 }
 
+/** Un mensaje partido en texto y emotes, también cuando no trae ninguno. */
+function partes(m: ChatMessage): MessageSegment[] {
+  const crudas: MessageSegment[] = m.segments ?? [{ type: 'text', value: m.text }]
+  return m.notice?.kind === 'cheer' ? sinTokensDeBits(crudas, m.notice.bits) : crudas
+}
+
+/**
+ * Saca los tokens de bits del texto de un cheer.
+ *
+ * Twitch manda el monto escrito adentro del mensaje (`Cheer15 ruidos de poto`)
+ * y lo reemplaza por una animación en su propio cliente. Acá no tenemos esas
+ * imágenes y el tag `emotes` no los marca —verificado con un cheer real—, así
+ * que si no se sacan se leen como ruido.
+ *
+ * Los nombres de los cheermotes cambian por canal, así que no se pueden listar:
+ * lo confiable es la cuenta. Se sacan las palabras terminadas en número que
+ * **sumen justo** los bits declarados, y si ninguna combinación da, no se toca
+ * nada. Así "jugá al GTA5 Cheer15" pierde el "Cheer15" y conserva el "GTA5".
+ *
+ * Se mira el mensaje entero y no cada tramo de texto por separado: los emotes
+ * lo parten en varios, y la cuenta es una sola.
+ */
+export function sinTokensDeBits(segmentos: MessageSegment[], bits: number): MessageSegment[] {
+  // El paréntesis del split deja los espacios en la lista: las palabras quedan
+  // en las posiciones pares y al volver a unir no se pierde ninguno.
+  const tramos = segmentos.map((s) => (s.type === 'text' ? s.value.split(/(\s+)/) : []))
+
+  // Por cada suma alcanzable, la última palabra usada y cómo se llegó a ella.
+  type Paso = { tramo: number; palabra: number; previo: Paso | null }
+  const sumas = new Map<number, Paso | null>([[0, null]])
+
+  tramos.forEach((palabras, tramo) => {
+    palabras.forEach((valor, palabra) => {
+      const monto = Number(/^[A-Za-z0-9]*[A-Za-z](\d+)$/.exec(valor)?.[1] ?? 0)
+      if (monto <= 0 || monto > bits) return
+      for (const [suma, previo] of [...sumas]) {
+        const total = suma + monto
+        if (total <= bits && !sumas.has(total)) sumas.set(total, { tramo, palabra, previo })
+      }
+    })
+  })
+
+  for (let paso = sumas.get(bits) ?? null; paso; paso = paso.previo) {
+    tramos[paso.tramo][paso.palabra] = ''
+  }
+
+  // Los espacios pegados a un emote se conservan: son los que lo separan del
+  // texto. Sólo se recortan los de las puntas del mensaje.
+  const ultimo = segmentos.length - 1
+  return segmentos
+    .map((s, i): MessageSegment => {
+      if (s.type !== 'text') return s
+      let value = tramos[i].join('').replace(/\s{2,}/g, ' ')
+      if (i === 0) value = value.trimStart()
+      if (i === ultimo) value = value.trimEnd()
+      return { type: 'text', value }
+    })
+    .filter((s) => s.type !== 'text' || s.value !== '')
+}
+
+/**
+ * ¿Queda algo escrito para mostrar al lado del nombre?
+ *
+ * En los subs y las raids no hay mensaje. En un cheer puede no quedar nada
+ * después de sacarle los tokens de bits, que es el caso de quien dona sin
+ * escribir.
+ */
+function textoVisible(m: ChatMessage): boolean {
+  if (m.notice?.kind === 'cheer') return partes(m).some((s) => s.type === 'emote' || s.value.trim())
+  return !m.notice || m.notice.kind === 'watch-streak'
+}
+
 /** El cuerpo de un mensaje, con sus emotes si los trae. */
 function Body({ message }: { message: ChatMessage }) {
-  if (!message.segments) return <>{message.text}</>
-
   return (
     <>
-      {message.segments.map((seg, i) =>
+      {partes(message).map((seg, i) =>
         seg.type === 'emote' ? (
           <img key={i} className="cr-emote" src={seg.url} alt={seg.name} title={seg.name} />
         ) : (
@@ -215,7 +287,6 @@ const MessageRow = memo(function MessageRow({
     return <FilaEncuesta poll={m.notice.poll} hora={<Hora at={m.createdAt} />} />
   }
 
-
   return (
     <article
       className={[
@@ -228,7 +299,10 @@ const MessageRow = memo(function MessageRow({
         m.notice?.kind === 'watch-streak' ? 'is-watch-streak' : '',
         m.firstMessage ? 'is-first' : '',
         m.notice?.kind === 'raid' ? 'is-raid' : '',
-        m.notice && m.notice.kind !== 'watch-streak' && !m.text ? 'sin-texto' : '',
+        m.notice?.kind === 'cheer' ? 'is-cheer' : '',
+        // Sin nada que decir al lado del nombre, los dos puntos sobran. En un
+        // cheer hay que mirar el texto ya limpio: "Cheer1" a secas queda vacío.
+        !textoVisible(m) ? 'sin-texto' : '',
       ]
         .filter(Boolean)
         .join(' ')}
@@ -290,7 +364,7 @@ const MessageRow = memo(function MessageRow({
         {/* En un sub o una raid la línea son el nombre y los números; lo que
             haya escrito va abajo. En una racha de ver el stream, en cambio, el
             mensaje es lo que la persona quiso decir, así que va acá. */}
-        {m.notice && m.notice.kind !== 'watch-streak' ? (
+        {m.notice && m.notice.kind !== 'watch-streak' && m.notice.kind !== 'cheer' ? (
           <Datos notice={m.notice} />
         ) : (
           <span className="cr-text">
@@ -299,7 +373,7 @@ const MessageRow = memo(function MessageRow({
         )}
       </p>
 
-      {m.notice?.kind !== 'watch-streak' && m.notice && m.text && (
+      {m.notice && m.notice.kind !== 'watch-streak' && m.notice.kind !== 'cheer' && m.text && (
         <p className="cr-notice-msg">
           <Body message={m} />
         </p>

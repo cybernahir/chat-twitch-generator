@@ -558,6 +558,10 @@
   }
 }
 
+/* Bits. Rosa, que no lo usa ningun otro evento: no es una racha, ni una
+   suscripcion, ni gente llegando. */
+.cr-msg.is-cheer { --evento: #ff5fa2; --evento-texto: #2b0716; }
+
 /* ---------------- Encuestas ---------------- */
 
 /* Naranja: es el unico tono que quedaba libre entre los eventos (violeta para

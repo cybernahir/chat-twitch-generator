@@ -295,6 +295,7 @@ persona eligió mostrarlas.
 | Renovación | Sí | Sí | `renovó su sub · 15 meses · 9 meses seguidos` |
 | Racha de meses | Sí | — | la parte en ámbar de arriba |
 | Raid | Sí | — | `trajo · 143 personas`, en cian |
+| Bits | Sí | — | `15 bits` arriba del mensaje, en rosa |
 | Sub regalado | — | — | todavía no |
 
 **Los subs de Kick llegan por el canal del chat**, el mismo al que ya estábamos
