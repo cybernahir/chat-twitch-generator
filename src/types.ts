@@ -37,6 +37,8 @@ export interface ReplyRef {
   /** Id del mensaje original, cuando la plataforma lo da. */
   id?: string
   user: string
+  /** Igual que en `ChatMessage`: sólo si el nombre visible es otra cosa. */
+  login?: string
   text: string
 }
 
@@ -138,6 +140,15 @@ export interface TwitchPoll {
 export interface ChatMessage {
   id: string
   user: string
+  /**
+   * Login de la cuenta, **sólo cuando el nombre visible es otra cosa**.
+   *
+   * Pasa con los nombres en japonés, coreano, chino y demás: `エリスブ` es el
+   * nombre visible y `ellistzen` la cuenta. Twitch muestra los dos, porque
+   * el primero no todos lo pueden leer ni escribir.
+   * Si sólo cambian las mayúsculas no viene: sería repetir el nombre.
+   */
+  login?: string
   text: string
   color: string
   badges: BadgeId[]

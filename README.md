@@ -411,6 +411,8 @@ respaldo, que alcanzan para distinguir un mod de un sub.
 - **Los colores oscuros se aclaran.** Twitch reparte colores fijos y algunos
   —el azul puro, el bordó— sobre fondo oscuro no se leen. Se les sube la
   luminosidad manteniendo el tono, así el nombre sigue siendo "el suyo".
+- **Los nombres en otro alfabeto llevan el login al lado**, como en Twitch:
+  `エリスブ (ellistzen)`. Si sólo cambian las mayúsculas no se repite.
 - **El scroll se queda quieto si subiste a releer.** Mientras estés abajo sigue
   solo; si subís, los mensajes nuevos no te arrastran y aparece un botón para
   volver.

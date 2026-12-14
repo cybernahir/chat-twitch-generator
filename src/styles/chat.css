@@ -217,6 +217,13 @@
   font-weight: 600;
 }
 
+/* El login al lado de un nombre en otro alfabeto. Mismo color, menos peso: es
+   la misma persona, no otro dato. Puede cortar de renglon; el nombre, no. */
+.cr-login {
+  font-weight: 500;
+  white-space: normal;
+}
+
 .cr-text {
   margin-left: 0.4em;
   color: var(--cr-ink);

@@ -170,6 +170,18 @@ export function buildSegments(text: string, emotesTag: string | undefined): Mess
 }
 
 /**
+ * El login, si hace falta mostrarlo al lado del nombre visible.
+ *
+ * Un nombre comun solo puede cambiarle las mayusculas al login, asi que
+ * cualquier otra diferencia es un nombre en otro alfabeto.
+ */
+function loginSiDifiere(user: string, login: string | undefined): string | undefined {
+  const limpio = login?.trim()
+  if (!limpio || limpio.toLowerCase() === user.toLowerCase()) return undefined
+  return limpio
+}
+
+/**
  * El mensaje al que este contesta, si es una respuesta.
  *
  * Twitch manda el original entero en los tags del mensaje que contesta, con
@@ -187,6 +199,7 @@ function parseReply(tags: Record<string, string>): ReplyRef | undefined {
   return {
     id: tags['reply-parent-msg-id'] || undefined,
     user,
+    login: loginSiDifiere(user, tags['reply-parent-user-login']),
     text: tags['reply-parent-msg-body'] ?? '',
   }
 }
@@ -204,6 +217,7 @@ function toMessage(tags: Record<string, string>, prefix: string, text: string): 
   return {
     id: tags.id || `tw${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
     user,
+    login: loginSiDifiere(user, login),
     text,
     color: tags.color || fallbackColor(login),
     badges: parseBadges(tags.badges),
@@ -317,6 +331,7 @@ function toNotice(tags: Record<string, string>, text: string): ChatMessage | nul
   return {
     id: tags.id || `twn${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
     user,
+    login: loginSiDifiere(user, tags['msg-param-login'] || login),
     // Lo que escribio en ese momento, si escribio algo.
     text: cuerpo,
     color: tags.color || fallbackColor(login || user),

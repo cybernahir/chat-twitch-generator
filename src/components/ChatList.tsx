@@ -257,6 +257,16 @@ function Body({ message }: { message: ChatMessage }) {
   )
 }
 
+/**
+ * El login entre paréntesis, como lo muestra Twitch: `エリスブ (ellistzen)`.
+ *
+ * Viene sólo cuando el nombre visible está en otro alfabeto. El espacio va
+ * adentro para que el renglón pueda cortar ahí si la ventana es angosta.
+ */
+function Login({ login }: { login?: string }) {
+  return login ? <span className="cr-login"> ({login})</span> : null
+}
+
 interface RowProps {
   message: ChatMessage
   badgeImages?: Record<string, string>
@@ -318,7 +328,10 @@ const MessageRow = memo(function MessageRow({
           o directamente fuera del historial. */}
       {m.reply && (
         <p className="cr-reply">
-          <span className="cr-reply-user">{m.reply.user}</span>
+          <span className="cr-reply-user">
+            {m.reply.user}
+            <Login login={m.reply.login} />
+          </span>
           <span className="cr-reply-text">{m.reply.text}</span>
         </p>
       )}
@@ -355,6 +368,7 @@ const MessageRow = memo(function MessageRow({
 
         <b className="cr-user" style={{ color: readableColor(m.color) }}>
           {m.user}
+          <Login login={m.login} />
         </b>
 
         {/* En un sub el aviso *es* la línea: lo que escribió, si escribió,
